@@ -599,8 +599,28 @@ async function runSmoke() {
   await wait(2500)
   let info = await evalPageInfo()
 
-  // TP_SMOKE_ACTION=search：验证页面桥接 → 主进程搜索主机流程
+  // TP_SMOKE_ACTION=lineheight：验证行间距滑块确实作用于提示词正文
   let afterSearch = null
+  if (process.env.TP_SMOKE_ACTION === 'lineheight') {
+    await win.webContents.executeJavaScript(`(() => {
+      const input = [...document.querySelectorAll('.slider')].find((el) => el.max === '2.5')
+      if (input) {
+        input.value = '2'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    })()`)
+    await wait(400)
+    afterSearch = await win.webContents.executeJavaScript(`(() => {
+      const content = document.querySelector('.teleprompter-content')
+      const txt = document.querySelector('.teleprompter-text')
+      return {
+        contentLineHeight: content ? getComputedStyle(content).lineHeight : null,
+        textLineHeight: txt ? getComputedStyle(txt).lineHeight : null,
+        contentFontSize: content ? getComputedStyle(content).fontSize : null,
+      }
+    })()`)
+    log(`smoke lineheight ${JSON.stringify(afterSearch)}`)
+  }
   if (process.env.TP_SMOKE_ACTION === 'search') {
     try {
       await win.webContents.executeJavaScript('window.TeleHelmDesktop.searchHost()')

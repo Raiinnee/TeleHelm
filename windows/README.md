@@ -58,8 +58,8 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR = 'https://npmmirror.com/mirrors/electron-
 
 产物：
 
-- `release/TeleHelm-1.1.0-setup.exe` — NSIS 安装包（x64）
-- `release/TeleHelm-1.1.0-portable.exe` — 免安装便携版（x64）
+- `release/TeleHelm-1.1.1-setup.exe` — NSIS 安装包（x64）
+- `release/TeleHelm-1.1.1-portable.exe` — 免安装便携版（x64）
 - `release/win-unpacked/` — 解包后的可执行目录
 
 首次作为主机启动时 Windows 防火墙会询问是否允许 `TeleHelm.exe` 访问网络，需允许（至少专用网络），其它设备才能发现并连接到本机。

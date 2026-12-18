@@ -12,7 +12,7 @@
     @pointerleave="onPointerUp"
     @wheel.stop.prevent="onWheel"
   >
-    <div ref="contentRef" class="teleprompter-content">
+    <div ref="contentRef" class="teleprompter-content" :style="{ lineHeight: lineHeight }">
       <div ref="textRef" class="teleprompter-text">
         <template v-for="(token, i) in tokens" :key="i">
           <br v-if="token.br" />
@@ -625,7 +625,6 @@ defineExpose({ resetScroll, scrollReadIndex, getScrollProgress, setScrollProgres
 
 .teleprompter-content {
   padding: 40vh 8% 60vh 8%;
-  line-height: 1.4;
   min-height: 100%;
   word-wrap: break-word;
   overflow-wrap: break-word;

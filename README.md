@@ -173,7 +173,7 @@ pnpm start                              # 运行
 pnpm run dist                           # 打包安装包 + 便携版到 windows/release
 ```
 
-- 产物：`TeleHelm-1.1.0-setup.exe`（NSIS 安装包）、`TeleHelm-1.1.0-portable.exe`（便携版）
+- 产物：`TeleHelm-1.1.1-setup.exe`（NSIS 安装包）、`TeleHelm-1.1.1-portable.exe`（便携版）
 - 构建未签名，Windows SmartScreen 可能提示，选择“更多信息 → 仍要运行”
 - 首次作为主机启动时需在防火墙提示中允许 `TeleHelm.exe` 访问网络
 - 详细说明见 [windows/README.md](windows/README.md)
@@ -234,7 +234,7 @@ Android 壳和 Windows 桌面端启动时自动寻找局域网内的 TeleHelm �
 - 前端打入 APK 的 `assets/www/`，WebView 以 `https://teleprompter.local/` 提供，离线可用且是安全上下文
 - 支持长按画面切换模式、搜索主机、手动输入 IP 并记住地址
 - 图标与 Windows 端一致（传统 + Android 8+ 自适应图标）
-- 包名保留 `com.teleprompter.app`，当前版本 `1.7`（`versionCode 8`），应用名「提词舵」
+- 包名保留 `com.teleprompter.app`，当前版本 `1.8`（`versionCode 9`），应用名「提词舵」
 - 详细说明见 [android/README.md](android/README.md)
 
 ### 项目结构
@@ -266,7 +266,7 @@ telehelm/
 | 类别 | 改动 |
 |---|---|
 | 🪟 Windows 桌面端 | 新增 `windows/`：Electron 包装（内置服务端、局域网发现、四种连接模式、麦克风权限、本地 ASR 可用），带图标与安装包/便携版打包配置 |
-| 🤖 Android | 全新启动图标（传统 + 自适应）；新增 Windows 构建脚本 `build_apk.ps1`；版本 `1.7` |
+| 🤖 Android | 全新启动图标（传统 + 自适应）；新增 Windows 构建脚本 `build_apk.ps1`；版本 `1.8` |
 | 🔌 原生桥接 | 控制面板支持 Android / 桌面端「搜索主机」与「手动输入 IP」；新增「复制本机地址」按钮（自动获取局域网 IP 与端口） |
 | 🎛 新功能 | 行间距调节（1.0–2.5×，主从同步）；3 秒倒计时开关（开启时主从机同步显示倒计时）；待机遮罩显示「主控端 / 从显端」角色 |
 | 🎨 界面优化 | 深色主题滚动条美化（细窄暗色圆角滑块），面板标题改名「提词舵控制台」 |
