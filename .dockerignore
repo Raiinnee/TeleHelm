@@ -6,3 +6,10 @@ dist
 .DS_Store
 wrangler.toml
 worker/
+
+# 仅 Web 应用进镜像，客户端壳与本地构建产物不进构建上下文
+windows/
+android/
+.trellis/
+.zcode/
+

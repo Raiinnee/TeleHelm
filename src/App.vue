@@ -4,11 +4,13 @@
       <ControlPanel
         :text="text"
         :fontSize="fontSize"
+        :remoteFontSize="remoteFontSize"
         :speed="speed"
         :isMirrored="isMirrored"
+        :isFlippedV="isFlippedV"
         :greenText="greenText"
         :isConnected="ws.isConnected.value"
-        :isMaster="ws.role.value === 'master'"
+        :isMaster="isMaster"
         :roomCode="ws.roomCode.value"
         :slaveUrl="ws.slaveUrl.value"
         :highlightStyle="highlightStyle"
@@ -28,10 +30,13 @@
         @setVoiceModelTier="voiceFollow.setModelTier"
         @toggleVoiceFollow="voiceFollow.toggle()"
         @update:fontSize="fontSize = $event"
+        @update:remoteFontSize="remoteFontSize = $event"
         @update:speed="speed = $event"
         @update:isMirrored="isMirrored = $event"
+        @update:isFlippedV="isFlippedV = $event"
         @update:greenText="greenText = $event"
         @claim="ws.claimMaster()"
+        @releaseMaster="ws.releaseMaster()"
         @requestSync="ws.requestState()"
         @update:highlightStyle="highlightStyle = $event"
         @addScript="addScript"
@@ -51,7 +56,8 @@
         :fontSize="fontSize"
         :speed="speed"
         :isPlaying="isPlaying"
-        :isMirrored="isMirrored"
+        :isMirrored="displayMirrored"
+        :isFlippedV="displayFlippedV"
         :greenText="greenText"
         :countdown="countdown"
         :tokens="tokens"
@@ -60,6 +66,7 @@
         :voiceTargetIndex="voiceFollow.previewIndex.value"
         :voiceActive="voiceActive"
         :voiceDebugInfo="voiceDebugInfo"
+        :lineSwipe="isMaster"
         @positionSettled="voiceFollow.onManualPosition"
       />
 
@@ -71,6 +78,13 @@
         <button class="float-btn" @click.stop="stopPrompting" title="停止">
           <svg viewBox="0 0 24 24" class="btn-icon"><path d="M6 6h12v12H6z" fill="currentColor"/></svg>
         </button>
+        <!-- 主控专属：提词中调速（−/+）与暂停时快退/快进 -->
+        <template v-if="isMaster">
+          <button class="float-btn" @click.stop="changeSpeed(-1)" :title="'减速（当前 ' + speed + '）'">−</button>
+          <button class="float-btn" @click.stop="changeSpeed(1)" :title="'加速（当前 ' + speed + '）'">+</button>
+          <button class="float-btn" :disabled="isPlaying" @click.stop="seekLines(-5)" title="快退 5 行（暂停时可用）">⏪</button>
+          <button class="float-btn" :disabled="isPlaying" @click.stop="seekLines(5)" title="快进 5 行（暂停时可用）">⏩</button>
+        </template>
         <button
           class="float-btn mic-btn"
           :class="'mic-' + voiceFollow.phase.value"
@@ -87,7 +101,7 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, computed } from 'vue'
+import { ref, watch, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import ControlPanel from './components/ControlPanel.vue'
 import TeleprompterDisplay from './components/TeleprompterDisplay.vue'
 import { useWebSocket } from './composables/useWebSocket.js'
@@ -95,13 +109,15 @@ import { useVoiceFollow } from './composables/useVoiceFollow.js'
 
 const text = ref('')
 const fontSize = ref(64)
+const remoteFontSize = ref(64) // 主控：远程给从机设的字号（从机自己字号仍本地可调）
 const speed = ref(5)
 const isPlaying = ref(false)
 const isMirrored = ref(false)
+const isFlippedV = ref(false) // 上下镜像（只作用于从显端）
 const greenText = ref(false)
 const mode = ref('edit')
 const countdown = ref(0)
-const highlightStyle = ref('green')
+const highlightStyle = ref('none')
 const scripts = ref([])
 const activeScriptId = ref(null)
 const modalVisible = ref(false)
@@ -115,12 +131,24 @@ function generateId() {
 
 const ws = useWebSocket()
 
+// 镜像只作用于从显端：主控勾选后自己屏幕保持正常，只有从机显示水平翻转
+const displayMirrored = computed(() => (ws.role.value === 'slave' ? isMirrored.value : false))
+const displayFlippedV = computed(() => (ws.role.value === 'slave' ? isFlippedV.value : false))
+// 离线/未连接（role === ''）也按主控处理，保证 APK 内置包单机可用
+const isMaster = computed(() => ws.role.value !== 'slave')
+
+// 从显端接管为主控时切回本地滚动驱动，别再去追旧的主控进度目标
+watch(() => ws.role.value, (r) => {
+  if (r === 'master') displayRef.value?.clearRemoteScroll?.()
+})
+
 ws.onSync((data) => {
   if (ws.role.value !== 'master') {
     text.value = data.text || ''
-    fontSize.value = data.fontSize || 64
     speed.value = data.speed || 5
     isMirrored.value = data.isMirrored || false
+    isFlippedV.value = data.isFlippedV || false
+    if (data.highlightStyle) highlightStyle.value = data.highlightStyle
     greenText.value = data.greenText || false
     if (data.isPlaying !== undefined) {
       isPlaying.value = data.isPlaying
@@ -133,6 +161,16 @@ ws.onSync((data) => {
     }
     if (data.isPlaying && mode.value !== 'prompting') {
       mode.value = 'prompting'
+      tryFullscreenForSlave() // 中途加入/状态同步进入提词时也尝试全屏
+    }
+    // 主控下发的「从机字号」：从机套用到自己的显示字号
+    if (data.remoteFontSize != null) {
+      remoteFontSize.value = data.remoteFontSize
+      fontSize.value = data.remoteFontSize
+    }
+    // 文本变更会触发组件内部 watch 把滚动归零，所以等 nextTick 后再落进度
+    if (data.scrollProgress != null) {
+      nextTick(() => displayRef.value?.setRemoteScrollProgress(data.scrollProgress))
     }
   }
 })
@@ -140,6 +178,33 @@ ws.onSync((data) => {
 ws.onPlay((playing) => {
   if (ws.role.value !== 'master') {
     isPlaying.value = playing
+  }
+})
+
+// 主控远程设置从机字号
+ws.onFontSize((size) => {
+  if (ws.role.value !== 'master' && typeof size === 'number' && isFinite(size)) {
+    remoteFontSize.value = size
+    fontSize.value = size
+  }
+})
+
+// 主控滚动进度下行（从显端按自身可滚范围换算，平滑追进度）
+ws.onScroll((progress) => {
+  if (ws.role.value !== 'master') {
+    displayRef.value?.setRemoteScrollProgress(progress)
+  }
+})
+
+// 主控开始/停止提词：从机跟着进入提词模式并自动尝试全屏
+ws.onPrompting((active) => {
+  if (ws.role.value === 'master') return
+  if (active) {
+    mode.value = 'prompting'
+    tryFullscreenForSlave()
+  } else {
+    exitFullscreen()
+    mode.value = 'edit'
   }
 })
 
@@ -157,25 +222,58 @@ function syncState() {
   if (ws.role.value === 'master' && ws.isConnected.value) {
     ws.sendSync({
       text: text.value,
-      fontSize: fontSize.value,
       speed: speed.value,
       isPlaying: isPlaying.value,
       isMirrored: isMirrored.value,
+      isFlippedV: isFlippedV.value,
       greenText: greenText.value,
+      highlightStyle: highlightStyle.value,
       scripts: scripts.value,
-      activeScriptId: activeScriptId.value
+      activeScriptId: activeScriptId.value,
+      remoteFontSize: remoteFontSize.value,
+      scrollProgress: displayRef.value?.getScrollProgress?.() ?? 0
     })
   }
 }
 
+// ── 滚动位置同步（主控 → 从显）──────────────────────────────────────
+// 主控每 100ms 推一次归一化进度（0..1），从显端不再硬跳，而是在自己的动画帧里
+// 平滑追这个目标（见 TeleprompterDisplay.setRemoteScrollProgress），并关闭自身
+// 的时间推进，避免「本地推进 + 远端覆盖」互相打架造成卡顿。
+let scrollSyncTimer = null
+let lastSentProgress = -1
+
+function pushScrollNow(force) {
+  if (ws.role.value !== 'master' || !ws.isConnected.value) return
+  const p = displayRef.value?.getScrollProgress?.()
+  if (typeof p !== 'number' || !isFinite(p)) return
+  if (!force && lastSentProgress >= 0 && Math.abs(p - lastSentProgress) < 0.0002) return
+  lastSentProgress = p
+  ws.sendScroll(p)
+}
+
+function tickScrollSync() {
+  pushScrollNow(false)
+}
+
+onMounted(() => {
+  scrollSyncTimer = setInterval(tickScrollSync, 50)
+})
+
+onUnmounted(() => {
+  clearInterval(scrollSyncTimer)
+  scrollSyncTimer = null
+})
+
 function broadcastScripts() {
   if (ws.role.value === 'master' && ws.isConnected.value) {
     ws.sendSync({
-      fontSize: fontSize.value,
       speed: speed.value,
       isPlaying: isPlaying.value,
       isMirrored: isMirrored.value,
+      isFlippedV: isFlippedV.value,
       greenText: greenText.value,
+      highlightStyle: highlightStyle.value,
       scripts: scripts.value,
       activeScriptId: activeScriptId.value,
       text: text.value
@@ -222,6 +320,26 @@ const tokens = computed(() => tokenizeText(text.value))
 
 // ── 语音跟随（design.md §6）：状态仅本地，不进 syncState/broadcastScripts（AC8）──
 const voiceFollow = useVoiceFollow()
+
+// 主控点击麦克风图标（voiceFollow 开关状态变化）时，把开关指令同步到房间，
+// 从显端自动开启/关闭本机的语音识别（从机用自己的麦克风识别，文本不互传）
+watch(() => voiceFollow.enabled.value, (on) => {
+  if (ws.role.value === 'master' && ws.isConnected.value) {
+    ws.sendVoice(!!on)
+  }
+})
+
+// 从显端收到主控的语音开关指令：按当前 phase 做幂等开关
+ws.onVoice((enabled) => {
+  if (ws.role.value === 'master') return
+  const p = voiceFollow.phase.value
+  const isOn = p !== 'off' && p !== 'error'
+  if (enabled && !isOn) {
+    voiceFollow.toggle() // off → startUp；error → 复位重试
+  } else if (!enabled && p !== 'off') {
+    voiceFollow.toggle() // shutdown
+  }
+})
 
 watch(tokens, (v) => voiceFollow.setTokens(v))
 
@@ -311,6 +429,7 @@ function saveScript({ id, title, text: scriptText }) {
 }
 
 function startScript(id) {
+  if (ws.role.value === 'slave') return // 从显端不能本地发起提词
   const script = scripts.value.find(s => s.id === id)
   if (!script) return
   activeScriptId.value = id
@@ -321,19 +440,31 @@ function startScript(id) {
   }
 }
 
-watch([fontSize, speed, isMirrored, greenText, text], () => {
+// 字号不在同步字段里：主控/从机各自调整，互不影响
+watch([speed, isMirrored, isFlippedV, greenText, highlightStyle, text], () => {
   if (ws.role.value === 'master') syncState()
+})
+
+// 从机字号（远程）：主控拖这个滑块只影响从机，主控自己的 fontSize 不变
+watch(remoteFontSize, (val) => {
+  if (ws.role.value === 'master' && ws.isConnected.value) {
+    ws.sendFontSize(val)
+  }
 })
 
 watch(isPlaying, (val) => {
   if (ws.role.value === 'master' && ws.isConnected.value) {
     ws.sendPlay(val)
+    // 播放/暂停切换那一刻强制对齐一次滚动位置（暂停后拖拽/回退同步依赖这条）
+    pushScrollNow(true)
   }
 })
 
 async function startPrompting() {
   mode.value = 'prompting'
   isPlaying.value = false
+  // 通知从机：进入提词模式并尝试全屏
+  if (ws.role.value === 'master') ws.sendPrompting(true)
 
   nextTick(() => {
     displayRef.value?.resetScroll()
@@ -364,13 +495,38 @@ function stopPrompting() {
   isPlaying.value = false
   exitFullscreen()
   mode.value = 'edit'
+  if (ws.role.value === 'master') ws.sendPrompting(false)
 }
 
 function enterFullscreen() {
   const el = document.documentElement
-  if (el.requestFullscreen) return el.requestFullscreen()
-  if (el.webkitRequestFullscreen) return el.webkitRequestFullscreen()
+  try {
+    if (el.requestFullscreen) return Promise.resolve(el.requestFullscreen())
+    if (el.webkitRequestFullscreen) {
+      const r = el.webkitRequestFullscreen()
+      return r && r.then ? r : Promise.resolve()
+    }
+  } catch (e) {
+    return Promise.reject(e)
+  }
   return Promise.resolve()
+}
+
+// 从机进入提词时自动请求全屏：无用户手势可能被浏览器拒绝（NotAllowedError），
+// 此时挂一次性的 pointerdown 监听，等用户下一次触屏时立刻再试一次
+let slaveFsRetryBound = false
+function tryFullscreenForSlave() {
+  enterFullscreen()
+    .then(() => lockLandscape())
+    .catch(() => {
+      if (slaveFsRetryBound) return
+      slaveFsRetryBound = true
+      const retry = () => {
+        slaveFsRetryBound = false
+        enterFullscreen().then(() => lockLandscape()).catch(() => {})
+      }
+      document.addEventListener('pointerdown', retry, { capture: true, once: true })
+    })
 }
 
 function lockLandscape() {
@@ -395,6 +551,19 @@ function exitFullscreen() {
 function togglePlay() {
   isPlaying.value = !isPlaying.value
 }
+
+// 主控：提词中调速（速度本身会经 syncState 同步到从机）
+function changeSpeed(delta) {
+  if (ws.role.value === 'slave') return
+  speed.value = Math.max(1, Math.min(100, speed.value + delta))
+}
+
+// 主控：暂停时快退/快进（按「行」步进，±5 行；随后立即把进度推给从机）
+function seekLines(n) {
+  if (ws.role.value === 'slave') return
+  displayRef.value?.seekLines?.(n)
+  pushScrollNow(true)
+}
 </script>
 
 <style>
@@ -417,6 +586,39 @@ html, body, #app {
   overflow: hidden;
   background: var(--bg-primary);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* 深色主题滚动条：Windows Chromium 默认浅色滚动条在暗色面板上很突兀 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #33333b;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4a4a55;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: #5d5d6b;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 </style>
 
@@ -447,11 +649,20 @@ html, body, #app {
 
 .floating-controls {
   position: absolute;
-  bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
+  /* 底部安全区：避开 iPhone 底部横条 / 安卓手势条 */
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  /* 竖屏手机宽度放不下一行按钮时折行居中，不再超出左右安全区 */
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  padding: 0 4px;
+  box-sizing: border-box;
   z-index: 50;
   pointer-events: auto;
 }
@@ -475,6 +686,11 @@ html, body, #app {
 
 .float-btn:active {
   background: rgba(74, 158, 255, 0.3);
+}
+
+.float-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
 }
 
 /* 麦克风按钮四态：灰=off / 黄=loading(含进度%) / 蓝=ready·listening / 红=error */
@@ -554,6 +770,24 @@ html, body, #app {
 
   .app-root:not(.mode-prompting) .sidebar {
     max-height: 100vh;
+  }
+
+  /* 竖屏手机：按钮缩小 + 折行，避开左右/底部安全区 */
+  .floating-controls {
+    gap: 8px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  }
+
+  .float-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 18px;
+  }
+
+  .btn-icon {
+    width: 20px;
+    height: 20px;
   }
 }
 </style>

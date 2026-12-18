@@ -1,0 +1,70 @@
+{
+  "name": "telehelm-desktop",
+  "productName": "TeleHelm",
+  "version": "1.0.0",
+  "description": "TeleHelm（提词舵）Windows 桌面端（内置服务端 + 局域网发现 + 语音跟随）",
+  "author": "TeleHelm",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "prepare:renderer": "node scripts/prepare-renderer.mjs",
+    "start": "node scripts/prepare-renderer.mjs && electron .",
+    "dist": "node scripts/prepare-renderer.mjs && electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.telehelm.desktop",
+    "productName": "TeleHelm",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "lib/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "renderer",
+        "to": "renderer"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "TeleHelm-${version}-setup.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "TeleHelm 提词舵"
+    },
+    "portable": {
+      "artifactName": "TeleHelm-${version}-portable.${ext}"
+    }
+  }
+}

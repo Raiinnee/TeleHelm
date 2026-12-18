@@ -2,16 +2,17 @@
   <div
     ref="containerRef"
     class="teleprompter-display"
-    :class="{ mirrored: isMirrored, 'green-text': greenText }"
+    :class="{ mirrored: isMirrored, 'flipped-v': isFlippedV, 'green-text': greenText }"
     :style="{ fontSize: fontSize + 'px' }"
     @click="onClick"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
+    @pointercancel="onPointerUp"
     @pointerleave="onPointerUp"
     @wheel.stop.prevent="onWheel"
   >
-    <div ref="contentRef" class="teleprompter-content" :style="{ transform: 'translateY(-' + scrollOffset + 'px)' }">
+    <div ref="contentRef" class="teleprompter-content">
       <div ref="textRef" class="teleprompter-text">
         <template v-for="(token, i) in tokens" :key="i">
           <br v-if="token.br" />
@@ -53,14 +54,17 @@ const props = defineProps({
   speed: { type: Number, default: 5 },
   isPlaying: { type: Boolean, default: false },
   isMirrored: { type: Boolean, default: false },
+  isFlippedV: { type: Boolean, default: false },
   greenText: { type: Boolean, default: false },
   countdown: { type: Number, default: 0 },
   tokens: { type: Array, default: () => [] },
   readIndex: { type: Number, default: 0 },
-  highlightStyle: { type: String, default: 'green' },
+  highlightStyle: { type: String, default: 'none' },
   voiceTargetIndex: { type: Number, default: -1 },
   voiceActive: { type: Boolean, default: false },
-  voiceDebugInfo: { type: Object, default: null }
+  voiceDebugInfo: { type: Object, default: null },
+  // 主控端：划屏按整行步进（划一次一行），从显端保持连续跟手
+  lineSwipe: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['positionSettled'])
@@ -107,7 +111,8 @@ const scrollReadIndex = ref(0)
 const scrollPercent = ref(0)
 const isUserInteracting = ref(false)
 const frameCount = ref(0)
-const scrollOffset = ref(0)
+let scrollOffset = 0 // 非响应式：每帧只写 DOM transform，避免整棵 v-for token 重渲染卡顿
+let appliedOffset = NaN
 const layoutVersion = ref(0)
 
 const effectiveReadIndex = computed(() => {
@@ -159,6 +164,16 @@ let pointerMoved = false
 let voiceScrollVelocity = 0 // 弹簧速度 px/s
 let voiceWasStepping = false // 上一帧语音分支是否在走（交互/暂停恢复后速度清零）
 let lastFrameTs = null // 上一帧 rAF 时间戳（帧间隔 dt 用）
+let remoteScrollTarget = null // 从显端：主控下发的目标进度（0..1），null = 本地驱动
+// 从显端线性插值：收到新进度后，在「距上次消息的间隔」内匀速走到新目标
+// （不能用指数逼近追一个每 100ms 才跳一次的目标 → 速度忽快忽慢＝卡顿）
+let remoteFrom = 0
+let remoteTo = 0
+let remoteStartTs = 0
+let remoteDuration = 50 // ms
+let remoteGapEma = 0 // 消息间隔的滑动平均（防间隔抖动导致速度忽快忽慢）
+let lastRemoteMsgTs = 0
+let swipeUsed = false // 主控 lineSwipe：一次滑动手势只触发一行
 
 function onClick() {
   if (countdownActive.value) return
@@ -170,6 +185,12 @@ function onClick() {
     clearTimeout(clickTimer)
     clickTimer = setTimeout(() => { clickCount = 0 }, 500)
   }
+}
+
+function applyScrollOffset() {
+  if(appliedOffset === scrollOffset) return
+  appliedOffset = scrollOffset
+  if (contentRef.value) contentRef.value.style.transform = 'translateY(-' + scrollOffset + 'px)'
 }
 
 function animate(timestamp) {
@@ -186,7 +207,13 @@ function animate(timestamp) {
     ? frameDtMs / 1000
     : VOICE_SCROLL_TUNING.nominalFrameS
 
-  if (props.isPlaying && !isUserInteracting.value) {
+  if (remoteScrollTarget != null) {
+    // 从显端：在「上次消息间隔」内从 remoteFrom 匀速插值到 remoteTo（线性），
+    // 速度恒定、无追目标忽快忽慢的顿挫；插值结束后停在 remoteTo
+    voiceWasStepping = false
+    const t = Math.max(0, Math.min(1, (timestamp - remoteStartTs) / remoteDuration))
+    scrollOffset = (remoteFrom + (remoteTo - remoteFrom) * t) * maxOffset.value
+  } else if (props.isPlaying && !isUserInteracting.value) {
     if (props.voiceActive) {
       // 语音跟随：跳过时间推进，临界阻尼弹簧 + 追赶地板向识别目标位置平滑追赶
       const target = voiceTargetOffset()
@@ -198,11 +225,14 @@ function animate(timestamp) {
       }
     } else {
       voiceWasStepping = false
-      scrollOffset.value = Math.min(scrollOffset.value + props.speed * 0.1, maxOffset.value)
+      // 帧率无关：speed 5 == 30px/s（60Hz 下等价于原来的 speed*0.1/帧）
+      scrollOffset = Math.min(scrollOffset + props.speed * 6 * dt, maxOffset.value)
     }
   } else {
     voiceWasStepping = false
   }
+
+  applyScrollOffset()
 
   frameCount.value++
 
@@ -218,7 +248,7 @@ function animate(timestamp) {
 // 弹簧提供连续加减速与轻落点（临界阻尼无过冲），地板负责远距保底速度（防爬行），
 // 速度上限封顶长距跳转（防突跳）。target 已由 voiceTargetOffset() 夹在 [0, maxOffset]。
 function stepVoiceScroll(target, dt) {
-  const diff = target - scrollOffset.value
+  const diff = target - scrollOffset
   const adiff = Math.abs(diff)
 
   // 交互/暂停恢复后的首帧：速度清零重新起步（跨帧速度只在连续跟随中保留）
@@ -226,7 +256,7 @@ function stepVoiceScroll(target, dt) {
 
   // 到位判定：距离足够近且速度足够小 → 贴齐停走（省电），贴齐后速度归零
   if (adiff < VOICE_SCROLL_TUNING.settleDistance && Math.abs(voiceScrollVelocity) < VOICE_SCROLL_TUNING.settleVelocity) {
-    scrollOffset.value = target
+    scrollOffset = target
     voiceScrollVelocity = 0
     return
   }
@@ -253,25 +283,25 @@ function stepVoiceScroll(target, dt) {
 
   // 单步不跨过目标：跨过即视为到位，贴齐并归零速度（防过冲兜底）
   if (Math.abs(step) >= adiff) {
-    scrollOffset.value = target
+    scrollOffset = target
     voiceScrollVelocity = 0
     return
   }
 
-  const next = scrollOffset.value + step
+  const next = scrollOffset + step
   if (next <= 0 || next >= maxOffset.value) {
     // 边界 clamp：贴边时速度归零，避免在边界蓄力后突跳
-    scrollOffset.value = Math.max(0, Math.min(next, maxOffset.value))
+    scrollOffset = Math.max(0, Math.min(next, maxOffset.value))
     voiceScrollVelocity = 0
   } else {
-    scrollOffset.value = next
+    scrollOffset = next
   }
 }
 
 function updateScrollReadIndex() {
   const max = maxOffset.value
   if (max <= 0) return
-  const pct = Math.min(scrollOffset.value / max, 1)
+  const pct = Math.min(scrollOffset / max, 1)
   scrollPercent.value = Math.round(pct * 100)
   scrollReadIndex.value = Math.floor(pct * props.tokens.length)
 }
@@ -351,7 +381,7 @@ function voiceTargetOffset() {
 function readIndexAtLine() {
   const cache = ensureTokenTops()
   if (!cache || cache.length === 0) return -1
-  const linePos = scrollOffset.value + clientH.value * 0.33
+  const linePos = scrollOffset + clientH.value * 0.33
   let lo = 0
   let hi = cache.length - 1
   let ans = -1
@@ -367,12 +397,28 @@ function readIndexAtLine() {
   return ans
 }
 
+function lineHeightPx() {
+  return props.fontSize * 1.4 // 与 .teleprompter-content 的 line-height: 1.4 对齐
+}
+
+// 按「行」滚动：n 行（正=前进/向下，负=回退/向上）
+function seekLines(n) {
+  const max = maxOffset.value
+  if (!n || max <= 0) return
+  scrollOffset = Math.max(0, Math.min(scrollOffset + n * lineHeightPx(), max))
+  voiceScrollVelocity = 0
+  voiceWasStepping = false
+  applyScrollOffset()
+  updateScrollReadIndex()
+}
+
 function onPointerDown(e) {
   isUserInteracting.value = true
   pointerMoved = false
+  swipeUsed = false
   if (containerRef.value) {
     dragStartY = e.clientY
-    dragStartScroll = scrollOffset.value
+    dragStartScroll = scrollOffset
     isDragging = true
     containerRef.value.setPointerCapture(e.pointerId)
   }
@@ -380,11 +426,21 @@ function onPointerDown(e) {
 
 function onPointerMove(e) {
   if (!isDragging) return
+  if (props.lineSwipe) {
+    // 主控：一次滑动手势只走一行（累计位移超 20px 触发一次，方向决定前进/回退）
+    const moved = dragStartY - e.clientY
+    if (!swipeUsed && Math.abs(moved) > 20) {
+      swipeUsed = true
+      pointerMoved = true
+      seekLines(moved > 0 ? 1 : -1)
+    }
+    return
+  }
   const delta = dragStartY - e.clientY
   // 3px 死区：单击/三连击（开调试面板）常带微抖动，不算真实拖动
   if (!pointerMoved && Math.abs(delta) > 3) pointerMoved = true
   if (pointerMoved) {
-    scrollOffset.value = Math.max(0, Math.min(dragStartScroll + delta, maxOffset.value))
+    scrollOffset = Math.max(0, Math.min(dragStartScroll + delta, maxOffset.value))
   }
 }
 
@@ -397,11 +453,12 @@ function onPointerUp() {
     emit('positionSettled', readIndexAtLine())
   }
   pointerMoved = false
+  swipeUsed = false
 }
 
 function onWheel(e) {
   isUserInteracting.value = true
-  scrollOffset.value = Math.max(0, Math.min(scrollOffset.value + e.deltaY, maxOffset.value))
+  scrollOffset = Math.max(0, Math.min(scrollOffset + e.deltaY, maxOffset.value))
   clearTimeout(interactionTimer)
   interactionTimer = setTimeout(() => {
     isUserInteracting.value = false
@@ -431,10 +488,59 @@ function stopAnimation() {
 }
 
 function resetScroll() {
-  scrollOffset.value = 0
+  scrollOffset = 0
   voiceScrollVelocity = 0
   scrollReadIndex.value = 0
   scrollPercent.value = 0
+  remoteScrollTarget = null
+  lastRemoteMsgTs = 0
+  remoteGapEma = 0
+}
+
+// 滚动进度（0..1，按可滚范围归一）：跨设备屏幕尺寸/字号不同，用归一值同步
+function getScrollProgress() {
+  const max = maxOffset.value
+  if (max <= 0) return 0
+  return Math.max(0, Math.min(scrollOffset / max, 1))
+}
+
+// 从显端：记录主控下发进度，animate() 在「距上次消息的间隔」内匀速插值到新目标
+function setRemoteScrollProgress(p) {
+  if (typeof p !== 'number' || !isFinite(p)) return
+  const now = performance.now()
+  const target = Math.max(0, Math.min(p, 1))
+  const first = remoteScrollTarget == null
+  // 起点 = 当前显示进度（上一次插值走到哪算哪），保证连续、不跳
+  remoteFrom = first ? target : remoteCurrentProgress(now)
+  remoteTo = target
+  remoteStartTs = now
+  const gap = lastRemoteMsgTs ? now - lastRemoteMsgTs : 50
+  remoteGapEma = remoteGapEma > 0 ? remoteGapEma * 0.7 + gap * 0.3 : gap
+  remoteDuration = Math.max(30, Math.min(150, remoteGapEma))
+  lastRemoteMsgTs = now
+  remoteScrollTarget = target
+}
+
+function remoteCurrentProgress(now) {
+  const t = Math.max(0, Math.min(1, (now - remoteStartTs) / remoteDuration))
+  return remoteFrom + (remoteTo - remoteFrom) * t
+}
+
+// 切回本地驱动（从显端接管为主控时调用，避免还去追旧目标）
+function clearRemoteScroll() {
+  remoteScrollTarget = null
+  lastRemoteMsgTs = 0
+  remoteGapEma = 0
+}
+
+// 立即跳转到指定进度（无平滑）；保留给需要瞬时定位的调用方
+function setScrollProgress(p) {
+  const max = maxOffset.value
+  if (typeof p !== 'number' || !isFinite(p) || max <= 0) return
+  scrollOffset = Math.max(0, Math.min(p, 1)) * max
+  voiceScrollVelocity = 0
+  voiceWasStepping = false
+  updateScrollReadIndex()
 }
 
 watch(() => props.text, () => {
@@ -477,7 +583,7 @@ onUnmounted(() => {
   }
 })
 
-defineExpose({ resetScroll, scrollReadIndex })
+defineExpose({ resetScroll, scrollReadIndex, getScrollProgress, setScrollProgress, setRemoteScrollProgress, clearRemoteScroll, seekLines })
 </script>
 
 <style scoped>
@@ -491,10 +597,23 @@ defineExpose({ resetScroll, scrollReadIndex })
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  /* 触摸拖动必须由 JS 接管：不写 touch-action:none 时浏览器会在约 10px 后
+     把手势判成平移滚动并派发 pointercancel，pointermove 到此为止 → 手机上
+     滑不动（桌面鼠标无此问题） */
+  touch-action: none;
+  -webkit-touch-callout: none;
 }
 
 .teleprompter-display.mirrored {
   transform: scaleX(-1);
+}
+
+.teleprompter-display.flipped-v {
+  transform: scaleY(-1);
+}
+
+.teleprompter-display.mirrored.flipped-v {
+  transform: scaleX(-1) scaleY(-1);
 }
 
 .teleprompter-display.green-text {

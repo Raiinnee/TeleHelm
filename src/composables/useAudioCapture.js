@@ -17,6 +17,9 @@ function describeGetUserMediaError(e) {
   if (name === 'NotReadableError' || name === 'TrackStartError') {
     return '麦克风被其他应用占用，请关闭占用麦克风的应用后重试'
   }
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return `麦克风不支持所请求的参数（${e.constraint || 'constraint'}），请重试或更换输入设备`
+  }
   return `获取麦克风失败: ${name || '未知错误'}`
 }
 
@@ -131,20 +134,41 @@ export function useAudioCapture() {
     errorMessage.value = ''
 
     let stream
-    try {
-      // 原始收音：关掉 WebRTC 的回声消除/降噪/AGC。实测 macOS Chrome 的
-      // WebRTC 处理链会把麦克风电平压到 0.01-0.04（原生应用如微信输入法
-      // 同机收音正常），是识别幻觉与漏识的根因。电平补偿由本链路的
-      // 自适应增益 + 静音门控负责（见 public/audio-worklet.js）。
-      const audioConstraints = {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false
-      }
+    // 原始收音：关掉 WebRTC 的回声消除/降噪/AGC。实测 macOS Chrome 的
+    // WebRTC 处理链会把麦克风电平压到 0.01-0.04（原生应用如微信输入法
+    // 同机收音正常），是识别幻觉与漏识的根因。电平补偿由本链路的
+    // 自适应增益 + 静音门控负责（见 public/audio-worklet.js）。
+    const baseAudio = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false
+    }
+    const cachedDevice = !!(micDeviceId.value && micDeviceId.value !== 'default')
+    const buildConstraints = () => {
+      const c = { ...baseAudio }
       if (micDeviceId.value && micDeviceId.value !== 'default') {
-        audioConstraints.deviceId = { exact: micDeviceId.value }
+        c.deviceId = { exact: micDeviceId.value }
       }
-      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
+      return c
+    }
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: buildConstraints() })
+      } catch (e) {
+        if (!e || e.name !== 'OverconstrainedError') throw e
+        // 缓存的 deviceId 失效（换设备/换浏览器/权限重置/跨机复制 localStorage
+        // 都会让 id 变成不存在的值），{ exact: 旧 id } 会直接 OverconstrainedError。
+        // 清掉缓存 → 回退系统默认设备 → 再不行退到最宽松的 { audio: true }。
+        console.warn('[AudioCapture] OverconstrainedError，回退默认麦克风',
+          cachedDevice ? '（清除失效 deviceId）' : '', e.constraint || '', e.message || '')
+        if (cachedDevice) setMicDevice('')
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio })
+        } catch (e2) {
+          if (!e2 || e2.name !== 'OverconstrainedError') throw e2
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        }
+      }
       console.log('[AudioCapture] 收音模式: 原始（浏览器降噪/回声消除已关闭）',
         stream.getAudioTracks()[0] && stream.getAudioTracks()[0].getSettings())
     } catch (e) {

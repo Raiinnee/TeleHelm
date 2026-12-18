@@ -24,7 +24,11 @@ const LARGE_PROBE_URL = '/wasm/models-large/decoder.int8.onnx'
 async function resolveTier() {
   try {
     const res = await fetch(LARGE_PROBE_URL, { method: 'HEAD', cache: 'force-cache' })
-    return res.ok ? 'large' : 'small'
+    if (!res.ok) return 'small'
+    // 防呆：SPA fallback 可能把 index.html 以 200 返回，此时不能算大模型存在
+    const ct = (res.headers.get('content-type') || '').toLowerCase()
+    if (ct.includes('text/html')) return 'small'
+    return 'large'
   } catch (e) {
     return 'small'
   }

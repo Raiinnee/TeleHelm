@@ -1,13 +1,46 @@
 <template>
   <div class="control-panel">
     <div class="panel-header">
-      <h2 class="panel-title">提词器控制台</h2>
-      <div class="connection-status">
-        <span class="status-dot" :class="{ connected: isConnected }"></span>
-        <span class="status-text">
-          {{ isConnected ? (isMaster ? '主控端' : '从显端') : '未连接' }}
-        </span>
+      <h2 class="panel-title">提词舵控制台</h2>
+      <div class="header-actions">
+        <div class="connection-status">
+          <span class="status-dot" :class="{ connected: isConnected }"></span>
+          <span class="status-text">
+            {{ isConnected ? (isMaster ? '主控端' : '从显端') : '未连接' }}
+          </span>
+        </div>
+        <button
+          v-if="hasNativeBridge"
+          type="button"
+          class="search-host-btn"
+          :disabled="searching"
+          @click="searchHost"
+        >
+          {{ searching ? '搜索中…' : '搜索主机' }}
+        </button>
       </div>
+    </div>
+
+    <div v-if="hasNativeBridge" class="manual-ip-row">
+      <input
+        v-model="manualIp"
+        class="manual-ip-input"
+        type="text"
+        inputmode="url"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
+        placeholder="输入 IP，如 192.168.1.100 或 IP:3000"
+        @keyup.enter="connectManual"
+      />
+      <button
+        type="button"
+        class="manual-ip-btn"
+        :disabled="connecting || !manualIp.trim()"
+        @click="connectManual"
+      >
+        {{ connecting ? '连接中…' : '连接' }}
+      </button>
     </div>
 
     <div class="panel-body">
@@ -44,6 +77,22 @@
         />
       </div>
 
+      <div v-if="isMaster" class="control-group">
+        <div class="label-row">
+          <label class="control-label">从机字号（远程）</label>
+          <span class="control-value">{{ remoteFontSize }}px</span>
+        </div>
+        <input
+          type="range"
+          class="slider"
+          :value="remoteFontSize"
+          min="16"
+          max="200"
+          step="2"
+          @input="$emit('update:remoteFontSize', Number($event.target.value))"
+        />
+      </div>
+
       <div class="control-group">
         <div class="label-row">
           <label class="control-label">滚动速度</label>
@@ -54,7 +103,7 @@
           class="slider"
           :value="speed"
           min="1"
-          max="20"
+          max="100"
           step="1"
           @input="$emit('update:speed', Number($event.target.value))"
         />
@@ -63,7 +112,11 @@
       <div class="control-group toggles">
         <label class="toggle-item">
           <input type="checkbox" :checked="isMirrored" @change="$emit('update:isMirrored', $event.target.checked)" />
-          <span>镜像模式</span>
+          <span>左右镜像</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" :checked="isFlippedV" @change="$emit('update:isFlippedV', $event.target.checked)" />
+          <span>上下镜像</span>
         </label>
         <label class="toggle-item">
           <input type="checkbox" :checked="greenText" @change="$emit('update:greenText', $event.target.checked)" />
@@ -152,6 +205,12 @@
         <div class="room-url" :class="{ copied }" @click="copyUrl">{{ copied ? '复制成功' : slaveUrl }}</div>
       </div>
 
+      <div v-if="isConnected && isMaster" class="claim-section">
+        <button class="btn btn-claim" @click="$emit('releaseMaster')">
+          切换为从机
+        </button>
+      </div>
+
       <div v-if="isConnected" class="join-section">
         <label class="control-label">加入房间</label>
         <div class="join-row">
@@ -178,15 +237,17 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import ScriptList from './ScriptList.vue'
 import ScriptModal from './ScriptModal.vue'
 
 const props = defineProps({
   text: { type: String, default: '' },
   fontSize: { type: Number, default: 64 },
+  remoteFontSize: { type: Number, default: 64 },
   speed: { type: Number, default: 5 },
   isMirrored: { type: Boolean, default: false },
+  isFlippedV: { type: Boolean, default: false },
   greenText: { type: Boolean, default: false },
   isConnected: { type: Boolean, default: false },
   isMaster: { type: Boolean, default: true },
@@ -196,7 +257,7 @@ const props = defineProps({
   activeScriptId: { type: String, default: null },
   modalVisible: { type: Boolean, default: false },
   editingScript: { type: Object, default: null },
-  highlightStyle: { type: String, default: 'green' },
+  highlightStyle: { type: String, default: 'none' },
   voicePhase: { type: String, default: 'off' },
   voiceProgress: { type: Number, default: 0 },
   voiceError: { type: String, default: '' },
@@ -206,7 +267,7 @@ const props = defineProps({
   voiceMicDeviceId: { type: String, default: '' }
 })
 
-const emit = defineEmits(['update:text', 'update:fontSize', 'update:speed', 'update:isMirrored', 'update:greenText', 'start', 'claim', 'requestSync', 'update:highlightStyle', 'addScript', 'editScript', 'deleteScript', 'startScript', 'saveScript', 'closeModal', 'joinRoom', 'toggleVoiceFollow', 'setVoiceFollowEngine', 'setVoiceModelTier', 'setVoiceMicDevice'])
+const emit = defineEmits(['update:text', 'update:fontSize', 'update:remoteFontSize', 'update:speed', 'update:isMirrored', 'update:isFlippedV', 'update:greenText', 'start', 'claim', 'releaseMaster', 'requestSync', 'update:highlightStyle', 'addScript', 'editScript', 'deleteScript', 'startScript', 'saveScript', 'closeModal', 'joinRoom', 'toggleVoiceFollow', 'setVoiceFollowEngine', 'setVoiceModelTier', 'setVoiceMicDevice'])
 
 // 语音跟随状态文案（R6：未启用 / 加载中 x% / 监听中 / 错误原因 + 重试提示）
 const voiceStatusText = computed(() => {
@@ -228,6 +289,52 @@ const copied = ref(false)
 const joinCode = ref('')
 let copyTimer = null
 
+// Android App 内置页面 / Windows 桌面端才有原生发现桥接；普通浏览器不显示搜索/手动输入
+function getNativeBridge() {
+  if (typeof window === 'undefined') return null
+  if (window.TeleHelmDesktop
+    && typeof window.TeleHelmDesktop.searchHost === 'function'
+    && typeof window.TeleHelmDesktop.connectHost === 'function') {
+    return window.TeleHelmDesktop
+  }
+  if (window.location.hostname === 'teleprompter.local'
+    && window.TeleHelmAndroid
+    && typeof window.TeleHelmAndroid.searchHost === 'function'
+    && typeof window.TeleHelmAndroid.connectHost === 'function') {
+    return window.TeleHelmAndroid
+  }
+  return null
+}
+const hasNativeBridge = !!getNativeBridge()
+const searching = ref(false)
+const connecting = ref(false)
+const manualIp = ref('')
+let searchTimer = null
+let connectTimer = null
+
+function searchHost() {
+  if (searching.value) return
+  const bridge = getNativeBridge()
+  if (!bridge) return
+  searching.value = true
+  bridge.searchHost()
+  clearTimeout(searchTimer)
+  // 原生搜索完成没有回调：页面会切换/刷新，若仍停留在本页则几秒后恢复按钮
+  searchTimer = setTimeout(() => { searching.value = false }, 6000)
+}
+
+function connectManual() {
+  if (connecting.value) return
+  const value = manualIp.value.trim()
+  if (!value) return
+  const bridge = getNativeBridge()
+  if (!bridge) return
+  connecting.value = true
+  bridge.connectHost(value)
+  clearTimeout(connectTimer)
+  connectTimer = setTimeout(() => { connecting.value = false }, 6000)
+}
+
 function copyUrl() {
   navigator.clipboard.writeText(props.slaveUrl).then(() => {
     copied.value = true
@@ -242,6 +349,11 @@ function doJoin() {
   emit('joinRoom', code)
   joinCode.value = ''
 }
+
+onUnmounted(() => {
+  clearTimeout(searchTimer)
+  clearTimeout(connectTimer)
+})
 </script>
 
 <style scoped>
@@ -258,9 +370,87 @@ function doJoin() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 20px;
   border-bottom: 1px solid #2a2a2a;
   flex-shrink: 0;
+}
+
+.header-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.search-host-btn {
+  padding: 4px 10px;
+  border: 1px solid #2f6b45;
+  border-radius: 999px;
+  background: #1c2a20;
+  color: #4ade80;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.search-host-btn:active {
+  background: #24382a;
+}
+
+.search-host-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.manual-ip-row {
+  display: flex;
+  gap: 8px;
+  padding: 0 20px 14px;
+  flex-shrink: 0;
+}
+
+.manual-ip-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: #1e1e1e;
+  color: #e0e0e0;
+  font-size: 13px;
+  outline: none;
+}
+
+.manual-ip-input:focus {
+  border-color: #2f6b45;
+}
+
+.manual-ip-input::placeholder {
+  color: #666;
+}
+
+.manual-ip-btn {
+  flex-shrink: 0;
+  padding: 0 14px;
+  border: 1px solid #2f6b45;
+  border-radius: 8px;
+  background: #1c2a20;
+  color: #4ade80;
+  font-size: 13px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.manual-ip-btn:active {
+  background: #24382a;
+}
+
+.manual-ip-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .panel-title {
