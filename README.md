@@ -22,13 +22,12 @@
 
 ## 界面预览
 
-<p align="center">
-  <img src="docs/screenshots/control-panel.jpg" width="280" alt="控制面板" />
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/prompting.png" width="560" alt="提词与远程控屏" />
-</p>
+<details>
+<summary>点击展开界面截图（左：主控端控制面板　右：主控端与从显端同步提词）</summary>
 
-<p align="center"><sub>左：主控端控制面板（手机/窄屏）　右：主控端与从显端同步提词（桌面）</sub></p>
+<p align="center"><a href="docs/screenshots/control-panel.jpg"><img src="docs/screenshots/control-panel.jpg" width="180" alt="控制面板" /></a>&nbsp;&nbsp;<a href="docs/screenshots/prompting.png"><img src="docs/screenshots/prompting.png" width="420" alt="提词与远程控屏" /></a></p>
+
+</details>
 
 ## 特性功能亮点
 
