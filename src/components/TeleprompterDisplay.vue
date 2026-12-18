@@ -3,7 +3,7 @@
     ref="containerRef"
     class="teleprompter-display"
     :class="{ mirrored: isMirrored, 'flipped-v': isFlippedV, 'green-text': greenText }"
-    :style="{ fontSize: fontSize + 'px' }"
+    :style="{ fontSize: fontSize + 'px', lineHeight: lineHeight }"
     @click="onClick"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
@@ -22,7 +22,7 @@
     </div>
     <div v-if="!isPlaying && !countdownActive" class="play-overlay">
       <div class="play-icon">&#9654;</div>
-      <div class="play-hint">单击暂停 · 滑动调速 · 三连击调试</div>
+      <div class="play-role">{{ roleLabel }}</div>
     </div>
     <div v-if="isPlaying" class="reading-line"></div>
     <div v-if="countdownActive" class="countdown-overlay">
@@ -51,6 +51,7 @@ import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
 const props = defineProps({
   text: { type: String, default: '' },
   fontSize: { type: Number, default: 64 },
+  lineHeight: { type: Number, default: 1.4 },
   speed: { type: Number, default: 5 },
   isPlaying: { type: Boolean, default: false },
   isMirrored: { type: Boolean, default: false },
@@ -64,7 +65,9 @@ const props = defineProps({
   voiceActive: { type: Boolean, default: false },
   voiceDebugInfo: { type: Object, default: null },
   // 主控端：划屏按整行步进（划一次一行），从显端保持连续跟手
-  lineSwipe: { type: Boolean, default: false }
+  lineSwipe: { type: Boolean, default: false },
+  // 当前设备角色标识（主控端 / 从显端），显示在待机遮罩上
+  roleLabel: { type: String, default: '主控端' }
 })
 
 const emit = defineEmits(['positionSettled'])
@@ -398,7 +401,7 @@ function readIndexAtLine() {
 }
 
 function lineHeightPx() {
-  return props.fontSize * 1.4 // 与 .teleprompter-content 的 line-height: 1.4 对齐
+  return props.fontSize * props.lineHeight // 与 .teleprompter-content 的行高设置对齐
 }
 
 // 按「行」滚动：n 行（正=前进/向下，负=回退/向上）
@@ -548,7 +551,7 @@ watch(() => props.text, () => {
   invalidateTokenTops()
 })
 
-watch(() => props.fontSize, () => {
+watch([() => props.fontSize, () => props.lineHeight], () => {
   invalidateTokenTops()
 })
 
@@ -653,10 +656,11 @@ defineExpose({ resetScroll, scrollReadIndex, getScrollProgress, setScrollProgres
   opacity: 0.6;
 }
 
-.play-hint {
+.play-role {
   margin-top: 16px;
-  font-size: 14px;
-  opacity: 0.5;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  opacity: 0.65;
 }
 
 .reading-line {

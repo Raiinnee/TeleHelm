@@ -137,7 +137,7 @@ export function useWebSocket() {
             _callbacks.fontSize?.(msg.size)
             break
           case 'prompting':
-            _callbacks.prompting?.(!!msg.active)
+            _callbacks.prompting?.(!!msg.active, !!msg.countdown)
             break
           case 'masterDisconnected':
             _callbacks.masterDisconnected?.()
@@ -200,9 +200,9 @@ export function useWebSocket() {
     send({ type: 'fontSize', size })
   }
 
-  // 主控开始/停止提词（从机据此进入提词模式 + 全屏）
-  function sendPrompting(active) {
-    send({ type: 'prompting', active: !!active })
+  // 主控开始/停止提词（从机据此进入提词模式 + 全屏；countdown=true 时从机同步显示倒计时）
+  function sendPrompting(active, countdown) {
+    send({ type: 'prompting', active: !!active, countdown: !!countdown })
   }
 
   function claimMaster() {

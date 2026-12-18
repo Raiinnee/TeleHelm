@@ -70,7 +70,7 @@ pwsh -File android/build_apk.ps1
 ## 应用信息
 
 - 应用名（`android:label`）：「提词舵」；包名保留 `com.teleprompter.app`（便于覆盖安装旧版）。
-- 当前版本：`versionName 1.6` / `versionCode 7`。
+- 当前版本：`versionName 1.7` / `versionCode 8`。
 - 桌面端与 Android 端共用同一套图标图形（未随更名改动）。
 
 ## 其它

@@ -18,11 +18,23 @@ const DISCOVERY_RESPONSE_PREFIX = 'TELEPROMPTER_HOST_V1 '
 const rooms = new Map()
 
 function getLocalIP() {
-  const interfaces = Object.values(os.networkInterfaces()).flat()
-  const ip = interfaces.find(
-    (iface) => iface.family === 'IPv4' && !iface.internal
-  )
-  return ip ? ip.address : 'localhost'
+  const bad = /(vethernet|vmware|virtualbox|vbox|hyper-v|wsl|docker|loopback|tailscale|zerotier|bluetooth|tap|tun)/i
+  const goodName = /(wi-?fi|wlan|wireless|无线|以太网|ethernet|^en|^eth)/i
+  let best = null
+  let fallback = null
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const iface of list || []) {
+      if (iface.family !== 'IPv4' || iface.internal) continue
+      if (iface.address.startsWith('169.254.')) continue
+      if (!fallback) fallback = iface.address
+      const priv = /^192\.168\./.test(iface.address)
+        || /^10\./.test(iface.address)
+        || /^172\.(1[6-9]|2\d|3[01])\./.test(iface.address)
+      const score = (bad.test(name) ? 0 : 4) + (priv ? 2 : 0) + (goodName.test(name) ? 2 : 0)
+      if (!best || score > best.score) best = { address: iface.address, score }
+    }
+  }
+  return best ? best.address : (fallback || 'localhost')
 }
 
 function getOrCreateRoom(code) {
@@ -133,7 +145,15 @@ const server = http.createServer((req, res) => {
     pathname = new URL(req.url, 'http://localhost').pathname
   } catch { /* ignore */ }
   if (pathname === '/api/ping') {
-    const body = JSON.stringify({ service: 'teleprompter', version: 1, ws: true, port: PORT })
+    const lanIp = getLocalIP()
+    const body = JSON.stringify({
+      service: 'teleprompter',
+      version: 1,
+      ws: true,
+      port: PORT,
+      ip: lanIp,
+      url: `http://${lanIp}:${PORT}/`
+    })
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': Buffer.byteLength(body),
@@ -262,9 +282,9 @@ wss.on('connection', (ws, req) => {
           break
 
         case 'prompting':
-          // 主控开始/停止提词：从机据此进入提词模式并自动尝试全屏
+          // 主控开始/停止提词：从机据此进入提词模式并自动尝试全屏；countdown 同步倒计时显示
           if (ws === room.master) {
-            roomBroadcast(room, { type: 'prompting', active: !!msg.active }, ws)
+            roomBroadcast(room, { type: 'prompting', active: !!msg.active, countdown: !!msg.countdown }, ws)
           }
           break
 

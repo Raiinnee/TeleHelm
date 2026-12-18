@@ -9,15 +9,26 @@
             {{ isConnected ? (isMaster ? '主控端' : '从显端') : '未连接' }}
           </span>
         </div>
-        <button
-          v-if="hasNativeBridge"
-          type="button"
-          class="search-host-btn"
-          :disabled="searching"
-          @click="searchHost"
-        >
-          {{ searching ? '搜索中…' : '搜索主机' }}
-        </button>
+        <div class="header-buttons">
+          <button
+            v-if="isConnected && isMaster && localUrl"
+            type="button"
+            class="copy-local-btn"
+            :title="'复制本机访问地址：' + localUrl"
+            @click="copyLocalUrl"
+          >
+            {{ localCopied ? '已复制' : '复制本机地址' }}
+          </button>
+          <button
+            v-if="hasNativeBridge"
+            type="button"
+            class="search-host-btn"
+            :disabled="searching"
+            @click="searchHost"
+          >
+            {{ searching ? '搜索中…' : '搜索主机' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -77,6 +88,22 @@
         />
       </div>
 
+      <div class="control-group">
+        <div class="label-row">
+          <label class="control-label">行间距</label>
+          <span class="control-value">{{ Number(lineHeight).toFixed(2) }}×</span>
+        </div>
+        <input
+          type="range"
+          class="slider"
+          :value="lineHeight"
+          min="1"
+          max="2.5"
+          step="0.05"
+          @input="$emit('update:lineHeight', Number($event.target.value))"
+        />
+      </div>
+
       <div v-if="isMaster" class="control-group">
         <div class="label-row">
           <label class="control-label">从机字号（远程）</label>
@@ -121,6 +148,10 @@
         <label class="toggle-item">
           <input type="checkbox" :checked="greenText" @change="$emit('update:greenText', $event.target.checked)" />
           <span>绿色字体</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" :checked="countdownEnabled" @change="$emit('update:countdownEnabled', $event.target.checked)" />
+          <span>3 秒倒计时</span>
         </label>
       </div>
 
@@ -237,13 +268,14 @@
 </template>
 
 <script setup>
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import ScriptList from './ScriptList.vue'
 import ScriptModal from './ScriptModal.vue'
 
 const props = defineProps({
   text: { type: String, default: '' },
   fontSize: { type: Number, default: 64 },
+  lineHeight: { type: Number, default: 1.4 },
   remoteFontSize: { type: Number, default: 64 },
   speed: { type: Number, default: 5 },
   isMirrored: { type: Boolean, default: false },
@@ -258,6 +290,7 @@ const props = defineProps({
   modalVisible: { type: Boolean, default: false },
   editingScript: { type: Object, default: null },
   highlightStyle: { type: String, default: 'none' },
+  countdownEnabled: { type: Boolean, default: true },
   voicePhase: { type: String, default: 'off' },
   voiceProgress: { type: Number, default: 0 },
   voiceError: { type: String, default: '' },
@@ -267,7 +300,7 @@ const props = defineProps({
   voiceMicDeviceId: { type: String, default: '' }
 })
 
-const emit = defineEmits(['update:text', 'update:fontSize', 'update:remoteFontSize', 'update:speed', 'update:isMirrored', 'update:isFlippedV', 'update:greenText', 'start', 'claim', 'releaseMaster', 'requestSync', 'update:highlightStyle', 'addScript', 'editScript', 'deleteScript', 'startScript', 'saveScript', 'closeModal', 'joinRoom', 'toggleVoiceFollow', 'setVoiceFollowEngine', 'setVoiceModelTier', 'setVoiceMicDevice'])
+const emit = defineEmits(['update:text', 'update:fontSize', 'update:lineHeight', 'update:remoteFontSize', 'update:speed', 'update:isMirrored', 'update:isFlippedV', 'update:greenText', 'update:countdownEnabled', 'start', 'claim', 'releaseMaster', 'requestSync', 'update:highlightStyle', 'addScript', 'editScript', 'deleteScript', 'startScript', 'saveScript', 'closeModal', 'joinRoom', 'toggleVoiceFollow', 'setVoiceFollowEngine', 'setVoiceModelTier', 'setVoiceMicDevice'])
 
 // 语音跟随状态文案（R6：未启用 / 加载中 x% / 监听中 / 错误原因 + 重试提示）
 const voiceStatusText = computed(() => {
@@ -286,8 +319,65 @@ const voiceStatusText = computed(() => {
 })
 
 const copied = ref(false)
+const localCopied = ref(false)
+const localUrl = ref('')
 const joinCode = ref('')
 let copyTimer = null
+let localCopyTimer = null
+
+// 本机局域网访问地址（带端口）：优先从原生壳传入的 web 参数获取，其次询问同源服务端 /api/ping
+async function resolveLocalUrl() {
+  try {
+    if (new URLSearchParams(window.location.search).get('offline') === '1') return
+  } catch { /* ignore */ }
+  let candidate = ''
+  try {
+    const web = new URLSearchParams(window.location.search).get('web')
+    if (web) {
+      const u = new URL(web)
+      if (u.protocol === 'http:' || u.protocol === 'https:') candidate = u.origin + '/'
+    }
+  } catch { /* ignore */ }
+  if (!candidate) {
+    try {
+      const res = await fetch('/api/ping', { cache: 'no-store' })
+      if (res.ok) {
+        const data = await res.json()
+        if (data && typeof data.url === 'string') candidate = data.url
+        else if (data && data.ip && data.port) candidate = `http://${data.ip}:${data.port}/`
+      }
+    } catch { /* ignore */ }
+  }
+  if (!candidate) {
+    try { candidate = window.location.origin + '/' } catch { /* ignore */ }
+  }
+  localUrl.value = candidate
+}
+
+// 局域网 http 页面不是安全上下文，Clipboard API 可能不可用，回退 execCommand
+async function copyText(text) {
+  if (!text) return false
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* fall through */ }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
 
 // Android App 内置页面 / Windows 桌面端才有原生发现桥接；普通浏览器不显示搜索/手动输入
 function getNativeBridge() {
@@ -336,11 +426,21 @@ function connectManual() {
 }
 
 function copyUrl() {
-  navigator.clipboard.writeText(props.slaveUrl).then(() => {
+  copyText(props.slaveUrl).then((ok) => {
+    if (!ok) return
     copied.value = true
     clearTimeout(copyTimer)
     copyTimer = setTimeout(() => { copied.value = false }, 1500)
-  }).catch(() => {})
+  })
+}
+
+function copyLocalUrl() {
+  copyText(localUrl.value).then((ok) => {
+    if (!ok) return
+    localCopied.value = true
+    clearTimeout(localCopyTimer)
+    localCopyTimer = setTimeout(() => { localCopied.value = false }, 1500)
+  })
 }
 
 function doJoin() {
@@ -350,9 +450,15 @@ function doJoin() {
   joinCode.value = ''
 }
 
+onMounted(() => {
+  resolveLocalUrl()
+})
+
 onUnmounted(() => {
   clearTimeout(searchTimer)
   clearTimeout(connectTimer)
+  clearTimeout(copyTimer)
+  clearTimeout(localCopyTimer)
 })
 </script>
 
@@ -381,6 +487,31 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+}
+
+.header-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.copy-local-btn {
+  padding: 4px 10px;
+  border: 1px solid #2f5a8f;
+  border-radius: 999px;
+  background: #16263a;
+  color: #7fb8ff;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.copy-local-btn:active {
+  background: #1d3350;
 }
 
 .search-host-btn {
@@ -567,7 +698,8 @@ onUnmounted(() => {
 
 .toggles {
   flex-direction: row;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 10px 20px;
 }
 
 .toggle-item {

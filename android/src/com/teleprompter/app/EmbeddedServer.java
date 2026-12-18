@@ -298,8 +298,11 @@ final class EmbeddedServer {
                 sendHttpText(out, 405, "Method Not Allowed", "Method Not Allowed");
                 return;
             }
+            String lanIp = LanDiscovery.getPrimaryLocalIp();
+            if (lanIp == null || lanIp.isEmpty()) lanIp = "127.0.0.1";
             byte[] body = ("{\"service\":\"teleprompter\",\"version\":1,\"ws\":true,\"port\":"
-                    + port + "}").getBytes(StandardCharsets.UTF_8);
+                    + port + ",\"ip\":\"" + lanIp + "\",\"url\":\"http://" + lanIp + ":" + port + "/\"}")
+                    .getBytes(StandardCharsets.UTF_8);
             String headers = "HTTP/1.1 200 OK\r\n"
                     + "Content-Type: application/json; charset=utf-8\r\n"
                     + "Content-Length: " + body.length + "\r\n"
@@ -564,9 +567,10 @@ final class EmbeddedServer {
             }
             case "prompting": {
                 if (!isMaster(room, client)) break;
-                broadcast(room,
-                        message("prompting", "active", incoming.optBoolean("active", false)),
-                        client);
+                JSONObject out = message("prompting");
+                put(out, "active", incoming.optBoolean("active", false));
+                put(out, "countdown", incoming.optBoolean("countdown", false));
+                broadcast(room, out, client);
                 break;
             }
             case "requestState": {

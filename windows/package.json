@@ -1,7 +1,7 @@
 {
   "name": "telehelm-desktop",
   "productName": "TeleHelm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "TeleHelm（提词舵）Windows 桌面端（内置服务端 + 局域网发现 + 语音跟随）",
   "author": "TeleHelm",
   "license": "MIT",

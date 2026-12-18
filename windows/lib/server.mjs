@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import dgram from 'node:dgram'
 import { WebSocketServer } from 'ws'
+import { getPrimaryLocalIp } from './discovery.mjs'
 
 const DISCOVERY_PORT = 41234
 const DISCOVERY_REQUEST = 'TELEPROMPTER_DISCOVER_V1'
@@ -187,7 +188,7 @@ function attachWebSocket(server, state) {
             if (ws === room.master) roomBroadcast(room, { type: 'voice', enabled: !!msg.enabled }, ws)
             break
           case 'prompting':
-            if (ws === room.master) roomBroadcast(room, { type: 'prompting', active: !!msg.active }, ws)
+            if (ws === room.master) roomBroadcast(room, { type: 'prompting', active: !!msg.active, countdown: !!msg.countdown }, ws)
             break
           case 'requestState':
             if (room.master && room.master.readyState === 1) {
@@ -274,7 +275,15 @@ export async function startServer({
       pathname = new URL(req.url, 'http://localhost').pathname
     } catch { /* ignore */ }
     if (pathname === '/api/ping') {
-      const body = JSON.stringify({ service: 'teleprompter', version: 1, ws: enableWebSocket, port: state.actualPort })
+      const lanIp = getPrimaryLocalIp() || '127.0.0.1'
+      const body = JSON.stringify({
+        service: 'teleprompter',
+        version: 1,
+        ws: enableWebSocket,
+        port: state.actualPort,
+        ip: lanIp,
+        url: `http://${lanIp}:${state.actualPort}/`
+      })
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),

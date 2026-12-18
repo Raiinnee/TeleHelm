@@ -4,6 +4,7 @@
       <ControlPanel
         :text="text"
         :fontSize="fontSize"
+        :lineHeight="lineHeight"
         :remoteFontSize="remoteFontSize"
         :speed="speed"
         :isMirrored="isMirrored"
@@ -14,6 +15,7 @@
         :roomCode="ws.roomCode.value"
         :slaveUrl="ws.slaveUrl.value"
         :highlightStyle="highlightStyle"
+        :countdownEnabled="countdownEnabled"
         :scripts="scripts"
         :activeScriptId="activeScriptId"
         :modalVisible="modalVisible"
@@ -30,6 +32,7 @@
         @setVoiceModelTier="voiceFollow.setModelTier"
         @toggleVoiceFollow="voiceFollow.toggle()"
         @update:fontSize="fontSize = $event"
+        @update:lineHeight="lineHeight = $event"
         @update:remoteFontSize="remoteFontSize = $event"
         @update:speed="speed = $event"
         @update:isMirrored="isMirrored = $event"
@@ -39,6 +42,7 @@
         @releaseMaster="ws.releaseMaster()"
         @requestSync="ws.requestState()"
         @update:highlightStyle="highlightStyle = $event"
+        @update:countdownEnabled="countdownEnabled = $event"
         @addScript="addScript"
         @editScript="editScript"
         @deleteScript="deleteScript"
@@ -54,6 +58,7 @@
         ref="displayRef"
         :text="text"
         :fontSize="fontSize"
+        :lineHeight="lineHeight"
         :speed="speed"
         :isPlaying="isPlaying"
         :isMirrored="displayMirrored"
@@ -67,6 +72,7 @@
         :voiceActive="voiceActive"
         :voiceDebugInfo="voiceDebugInfo"
         :lineSwipe="isMaster"
+        :roleLabel="isMaster ? '主控端' : '从显端'"
         @positionSettled="voiceFollow.onManualPosition"
       />
 
@@ -109,6 +115,7 @@ import { useVoiceFollow } from './composables/useVoiceFollow.js'
 
 const text = ref('')
 const fontSize = ref(64)
+const lineHeight = ref(1.4) // 行间距倍数（主控设置，同步到从机）
 const remoteFontSize = ref(64) // 主控：远程给从机设的字号（从机自己字号仍本地可调）
 const speed = ref(5)
 const isPlaying = ref(false)
@@ -117,6 +124,7 @@ const isFlippedV = ref(false) // 上下镜像（只作用于从显端）
 const greenText = ref(false)
 const mode = ref('edit')
 const countdown = ref(0)
+const countdownEnabled = ref(true) // 3 秒倒计时开关（主控设置，同步到从机）
 const highlightStyle = ref('none')
 const scripts = ref([])
 const activeScriptId = ref(null)
@@ -149,6 +157,8 @@ ws.onSync((data) => {
     isMirrored.value = data.isMirrored || false
     isFlippedV.value = data.isFlippedV || false
     if (data.highlightStyle) highlightStyle.value = data.highlightStyle
+    if (data.countdownEnabled !== undefined) countdownEnabled.value = !!data.countdownEnabled
+    if (typeof data.lineHeight === 'number' && isFinite(data.lineHeight)) lineHeight.value = data.lineHeight
     greenText.value = data.greenText || false
     if (data.isPlaying !== undefined) {
       isPlaying.value = data.isPlaying
@@ -197,12 +207,16 @@ ws.onScroll((progress) => {
 })
 
 // 主控开始/停止提词：从机跟着进入提词模式并自动尝试全屏
-ws.onPrompting((active) => {
+ws.onPrompting((active, withCountdown) => {
   if (ws.role.value === 'master') return
   if (active) {
     mode.value = 'prompting'
     tryFullscreenForSlave()
+    if (withCountdown) startSlaveCountdown()
+    else { clearCountdown(); countdown.value = 0 }
   } else {
+    clearCountdown()
+    countdown.value = 0
     exitFullscreen()
     mode.value = 'edit'
   }
@@ -228,6 +242,8 @@ function syncState() {
       isFlippedV: isFlippedV.value,
       greenText: greenText.value,
       highlightStyle: highlightStyle.value,
+      countdownEnabled: countdownEnabled.value,
+      lineHeight: lineHeight.value,
       scripts: scripts.value,
       activeScriptId: activeScriptId.value,
       remoteFontSize: remoteFontSize.value,
@@ -274,6 +290,8 @@ function broadcastScripts() {
       isFlippedV: isFlippedV.value,
       greenText: greenText.value,
       highlightStyle: highlightStyle.value,
+      countdownEnabled: countdownEnabled.value,
+      lineHeight: lineHeight.value,
       scripts: scripts.value,
       activeScriptId: activeScriptId.value,
       text: text.value
@@ -441,7 +459,7 @@ function startScript(id) {
 }
 
 // 字号不在同步字段里：主控/从机各自调整，互不影响
-watch([speed, isMirrored, isFlippedV, greenText, highlightStyle, text], () => {
+watch([speed, isMirrored, isFlippedV, greenText, highlightStyle, countdownEnabled, lineHeight, text], () => {
   if (ws.role.value === 'master') syncState()
 })
 
@@ -460,11 +478,31 @@ watch(isPlaying, (val) => {
   }
 })
 
+function clearCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+// 从显端跟随主控同步开始倒计时显示（不驱动播放，播放仍由主控 play 消息驱动）
+function startSlaveCountdown() {
+  clearCountdown()
+  countdown.value = 3
+  countdownTimer = setInterval(() => {
+    countdown.value--
+    if (countdown.value <= 0) {
+      clearCountdown()
+      countdown.value = 0
+    }
+  }, 1000)
+}
+
 async function startPrompting() {
   mode.value = 'prompting'
   isPlaying.value = false
-  // 通知从机：进入提词模式并尝试全屏
-  if (ws.role.value === 'master') ws.sendPrompting(true)
+  // 通知从机：进入提词模式并尝试全屏；倒计时开启时同步标志，让从机同时显示倒计时
+  if (ws.role.value === 'master') ws.sendPrompting(true, countdownEnabled.value)
 
   nextTick(() => {
     displayRef.value?.resetScroll()
@@ -475,22 +513,24 @@ async function startPrompting() {
     lockLandscape()
   }
 
+  clearCountdown()
+  if (!countdownEnabled.value) {
+    countdown.value = 0
+    isPlaying.value = true
+    return
+  }
   countdown.value = 3
   countdownTimer = setInterval(() => {
     countdown.value--
     if (countdown.value <= 0) {
-      clearInterval(countdownTimer)
-      countdownTimer = null
+      clearCountdown()
       isPlaying.value = true
     }
   }, 1000)
 }
 
 function stopPrompting() {
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-    countdownTimer = null
-  }
+  clearCountdown()
   countdown.value = 0
   isPlaying.value = false
   exitFullscreen()
